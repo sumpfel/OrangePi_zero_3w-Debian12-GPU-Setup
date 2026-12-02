@@ -15,7 +15,7 @@ hardware support with one command, and it can be fully removed again.
 | Chromium | CPU | GPU (ANGLE on Vulkan) |
 | Hardware video decode | none | H.264, H.265, VP8, VP9, MPEG-1/2/4, MJPEG, AVS (GStreamer `omx*`) |
 | CPU governor | `ondemand` | `schedutil` (the kernel default, better for big.LITTLE) |
-| Fan header | never spins (device tree bug) | works (always on by default, adjustable) |
+| Fan header | not controllable (device tree bug, pin held by Orange Pi's boot script) | works (always on by default, adjustable) |
 
 glmark2 figures: off-screen, 1280×720, benchmarks `build`, `texture`,
 `shading:phong`, `refract` and `jellyfish`. Run `bash check.sh --bench` to measure
@@ -108,7 +108,9 @@ To make another GLX app always start on the GPU, copy `files/0ad-wrapper` to
 
 The Zero 3W fan header is a 2-pin header switched by a MOSFET. The stock device
 tree ramps it through partial PWM levels (50/102/170 of 255) that such fans
-can't start at, so the fan never actually runs. `opi-fan.service` moves the
+can't start at. On top of that, Orange Pi's boot script
+(`orangepi-hardware-optimization`) holds the fan pin PD5 high as a plain GPIO,
+which blocks the PWM. `opi-fan.service` releases that pin and moves the
 kernel's fan-only 55 °C trip out of the way. CPU throttling at 90 °C and the
 110 °C shutdown are untouched. The service then switches the fan fully on or off
 based on the hottest CPU/GPU/NPU/DDR sensor.

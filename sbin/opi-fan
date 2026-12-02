@@ -21,6 +21,19 @@ INTERVAL=2
 
 RUN=/run/opi-fan
 PARK_TEMP=100000
+FAN_GPIO=101   # PD5, the fan pin
+
+# Orange Pi's boot script (orangepi-hardware-optimization) exports the fan pin
+# as a GPIO and drives it high. That blocks the PWM, so give the pin back.
+free_pin() {
+    [ -e "/sys/class/gpio/gpio$FAN_GPIO" ] || return 1
+    echo "$FAN_GPIO" > /sys/class/gpio/unexport && echo "opi-fan: released GPIO $FAN_GPIO (PD5) for the fan PWM"
+}
+
+set_pwm() {  # set_pwm FILE VALUE
+    echo "$2" 2>/dev/null > "$1" && return 0
+    free_pin && echo "$2" 2>/dev/null > "$1"
+}
 
 find_pwm() {
     local h
@@ -74,10 +87,11 @@ release() {
 run() {
     local pwm
     pwm=$(find_pwm) || { echo "opi-fan: no pwm-fan device found, nothing to do"; exit 0; }
+    free_pin
     takeover
     trap 'release; exit 0' TERM INT
 
-    local want=0 on_since=0 max t z cur
+    local want=0 on_since=0 retry_at=0 warned=0 max t z cur
     while :; do
         max=0
         for z in $(sensor_zones); do
@@ -90,7 +104,14 @@ run() {
             want=0
         fi
         cur=$(cat "$pwm" 2>/dev/null)
-        [ "$cur" = "$want" ] || echo "$want" > "$pwm"
+        if [ "$cur" != "$want" ] && [ "$SECONDS" -ge "$retry_at" ]; then
+            if set_pwm "$pwm" "$want"; then
+                warned=0
+            else
+                [ "$warned" = 1 ] || echo "opi-fan: cannot set the fan PWM to $want (see dmesg), retrying every minute"
+                warned=1; retry_at=$((SECONDS + 60))
+            fi
+        fi
         sleep "$INTERVAL" & wait $!
     done
 }

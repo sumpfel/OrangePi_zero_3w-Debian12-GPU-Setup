@@ -118,7 +118,8 @@ do_xcheck() {
         fi
         sleep 2
     done
-    echo "Xorg did not start with the GPU configuration - detected $(date '+%F %T')" > "$DISABLED"
+    echo "Xorg did not start with the GPU configuration - detected $(date '+%F %T'), log: $STATE/Xorg-failed.log" > "$DISABLED"
+    cp /var/log/Xorg.0.log "$STATE/Xorg-failed.log" 2>/dev/null
     sync
     log "$(head -1 "$DISABLED"). Switching to software rendering and restarting the desktop."
     mode_safe
