@@ -1,0 +1,176 @@
+#!/bin/bash
+# opi-gpu - load the PowerVR BXM-4-64 GPU driver on the Orange Pi Zero 3W
+# (Allwinner A733) with a crash guard, and switch the desktop between
+# GPU mode and the stock software-rendered mode.
+#
+#   opi-gpu status            show what is going on
+#   sudo opi-gpu enable       use the GPU again from the next boot
+#   sudo opi-gpu disable      go back to software rendering from the next boot
+#
+# Called by systemd (do not run by hand): boot | healthy | shutdown | xcheck
+#
+# Crash guard: a boot with the GPU enabled is "pending" until it has been up
+# for a few minutes (opi-gpu-healthy.timer) or is shut down cleanly. If the
+# board freezes in that window and gets power-cycled, the next boot finds the
+# pending marker and starts without the GPU, so you always get a desktop back.
+
+STATE=/var/lib/opi-hw
+PENDING=$STATE/gpu-boot-pending
+DISABLED=$STATE/gpu-disabled
+LDCONF=/etc/ld.so.conf.d/00-pvr-priority.conf
+XCONF=/etc/X11/xorg.conf.d/20-opi-gpu.conf
+SHARE=/usr/local/share/opi-hw
+XCONF_GPU=$SHARE/xorg-gpu.conf
+XCONF_SAFE=$SHARE/xorg-safe.conf
+
+log() { echo "opi-gpu: $*"; }   # under systemd, stdout goes to the journal
+
+need_root() { [ "$(id -u)" = 0 ] || { echo "Run this with sudo: sudo opi-gpu $1"; exit 1; }; }
+
+# Make the userspace (libraries + Xorg config) match the wanted mode.
+# Only touches files / runs ldconfig when something actually changes.
+mode_gpu() {
+    local changed=0
+    if [ ! -f "$LDCONF" ]; then
+        echo "/usr/local/lib" > "$LDCONF"
+        changed=1
+    fi
+    [ "$changed" = 1 ] && ldconfig
+    if ! cmp -s "$XCONF_GPU" "$XCONF"; then
+        install -m 644 "$XCONF_GPU" "$XCONF"
+    fi
+}
+
+mode_safe() {
+    if [ -f "$LDCONF" ]; then
+        rm -f "$LDCONF"
+        ldconfig
+    fi
+    if ! cmp -s "$XCONF_SAFE" "$XCONF"; then
+        install -m 644 "$XCONF_SAFE" "$XCONF"
+    fi
+}
+
+module_loaded() { [ -d /sys/module/pvrsrvkm ]; }
+
+do_boot() {
+    mkdir -p "$STATE"
+    if [ -e "$DISABLED" ]; then
+        log "GPU is disabled: $(head -1 "$DISABLED"). Using software rendering. Re-enable with: sudo opi-gpu enable"
+        mode_safe
+        return 0
+    fi
+    if [ -e "$PENDING" ]; then
+        echo "the previous boot with the GPU enabled did not finish cleanly (froze or lost power within a few minutes of boot) - detected $(date '+%F %T')" > "$DISABLED"
+        rm -f "$PENDING"
+        sync
+        log "$(head -1 "$DISABLED"). Falling back to software rendering."
+        mode_safe
+        return 0
+    fi
+
+    touch "$PENDING"
+    sync
+    mode_gpu
+    if ! modprobe pvrsrvkm; then
+        echo "modprobe pvrsrvkm failed - detected $(date '+%F %T')" > "$DISABLED"
+        rm -f "$PENDING"
+        sync
+        log "loading the GPU driver failed, falling back to software rendering"
+        mode_safe
+        return 0
+    fi
+    udevadm settle -t 10 2>/dev/null || true
+    local i
+    for i in $(seq 1 50); do
+        [ -e /dev/dri/renderD128 ] && break
+        sleep 0.2
+    done
+    if [ -e /dev/dri/renderD128 ]; then
+        log "GPU driver loaded (/dev/dri/renderD128 ready)"
+    else
+        log "WARNING: GPU driver loaded but /dev/dri/renderD128 did not appear"
+    fi
+    return 0
+}
+
+do_clear_pending() {
+    rm -f "$PENDING"
+    sync
+}
+
+# Runs after the display manager starts. If Xorg cannot come up with the GPU
+# configuration, switch to the safe configuration and restart the desktop.
+do_xcheck() {
+    [ -e "$DISABLED" ] && return 0
+    cmp -s "$XCONF_GPU" "$XCONF" || return 0
+    systemctl is-active -q display-manager.service || return 0
+    local i
+    for i in $(seq 1 45); do
+        if pgrep -x Xorg >/dev/null && [ -S /tmp/.X11-unix/X0 ]; then
+            sleep 5
+            if grep -q 'glamor X acceleration enabled' /var/log/Xorg.0.log 2>/dev/null; then
+                log "desktop is running with GPU acceleration (glamor)"
+            else
+                log "WARNING: Xorg is running but glamor GPU acceleration is not active; see /var/log/Xorg.0.log"
+            fi
+            return 0
+        fi
+        sleep 2
+    done
+    echo "Xorg did not start with the GPU configuration - detected $(date '+%F %T')" > "$DISABLED"
+    sync
+    log "$(head -1 "$DISABLED"). Switching to software rendering and restarting the desktop."
+    mode_safe
+    systemctl restart display-manager.service
+}
+
+do_status() {
+    echo "== Orange Pi GPU status"
+    if module_loaded; then echo "driver:    pvrsrvkm loaded"; else echo "driver:    pvrsrvkm NOT loaded"; fi
+    if [ -e "$DISABLED" ]; then
+        echo "mode:      DISABLED (software rendering) - $(head -1 "$DISABLED")"
+        echo "           re-enable with: sudo opi-gpu enable   (then reboot)"
+    else
+        echo "mode:      enabled"
+    fi
+    [ -e "$PENDING" ] && echo "guard:     this boot is still in its first minutes (crash guard armed)"
+    if cmp -s "$XCONF_GPU" "$XCONF"; then echo "xorg:      GPU config (glamor)"; else echo "xorg:      safe config (software)"; fi
+    if grep -q 'glamor X acceleration enabled' /var/log/Xorg.0.log 2>/dev/null; then
+        echo "desktop:   $(grep -o 'glamor X acceleration enabled on .*' /var/log/Xorg.0.log | tail -1)"
+    else
+        echo "desktop:   not GPU accelerated (no glamor line in /var/log/Xorg.0.log)"
+    fi
+    local f
+    for f in /sys/class/devfreq/*gpu* /sys/class/devfreq/1800000.gpu; do
+        [ -e "$f/cur_freq" ] || continue
+        echo "clock:     $(( $(cat "$f/cur_freq") / 1000000 )) MHz now, max $(( $(cat "$f/max_freq") / 1000000 )) MHz, governor $(cat "$f/governor")"
+        break
+    done
+    for f in /sys/class/thermal/thermal_zone*; do
+        [ "$(cat "$f/type" 2>/dev/null)" = gpu_thermal_zone ] && echo "temp:      $(( $(cat "$f/temp") / 1000 )) C"
+    done
+    return 0
+}
+
+case "${1:-status}" in
+    boot)      need_root boot; do_boot ;;
+    healthy)   need_root healthy; do_clear_pending ;;
+    shutdown)  need_root shutdown; do_clear_pending ;;
+    xcheck)    need_root xcheck; do_xcheck ;;
+    enable)
+        need_root enable
+        rm -f "$DISABLED" "$PENDING"
+        sync
+        echo "GPU will be used from the next boot. Reboot now: sudo reboot"
+        ;;
+    disable)
+        need_root disable
+        mkdir -p "$STATE"
+        echo "disabled by user on $(date '+%F %T')" > "$DISABLED"
+        sync
+        echo "Software rendering will be used from the next boot. Reboot now: sudo reboot"
+        ;;
+    status)    do_status ;;
+    *) echo "usage: opi-gpu [status|enable|disable]"; exit 2 ;;
+esac

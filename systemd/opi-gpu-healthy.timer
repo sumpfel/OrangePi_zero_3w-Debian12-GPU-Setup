@@ -1,0 +1,9 @@
+[Unit]
+Description=Mark the boot as stable for the GPU crash guard after 3 minutes
+
+[Timer]
+OnBootSec=3min
+Unit=opi-gpu-healthy.service
+
+[Install]
+WantedBy=timers.target

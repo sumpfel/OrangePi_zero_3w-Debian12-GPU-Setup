@@ -1,0 +1,6 @@
+[Unit]
+Description=Mark this boot as stable for the GPU crash guard
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opi-gpu healthy

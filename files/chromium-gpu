@@ -1,0 +1,4 @@
+# Added by opi-hw-setup: let Chromium render through the PowerVR GPU
+# (ANGLE on Vulkan), same flags Orange Pi uses on its GPU-enabled images.
+# Remove this file to go back to Chromium's defaults.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --use-gl=angle --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE --ignore-gpu-blocklist"

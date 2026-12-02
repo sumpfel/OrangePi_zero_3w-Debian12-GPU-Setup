@@ -1,0 +1,12 @@
+[Unit]
+Description=Fall back to software rendering if Xorg fails with the GPU config
+After=display-manager.service opi-gpu.service
+Requires=opi-gpu.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opi-gpu xcheck
+TimeoutStartSec=180
+
+[Install]
+WantedBy=graphical.target

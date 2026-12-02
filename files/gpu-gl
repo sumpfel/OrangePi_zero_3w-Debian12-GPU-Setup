@@ -1,0 +1,11 @@
+#!/bin/sh
+# gpu-gl - run a desktop OpenGL (GLX) program on the PowerVR GPU through Mesa
+# zink (OpenGL 2.1 on top of the PowerVR Vulkan driver). Installed by opi-hw-setup.
+#
+#   gpu-gl <program> [arguments...]
+#
+# Programs that need OpenGL 3.0 or newer refuse to start under zink; run those
+# normally (they use the CPU renderer, llvmpipe, which supports OpenGL 4.5).
+[ $# -gt 0 ] || { echo "usage: gpu-gl <program> [arguments...]" >&2; exit 2; }
+export MESA_LOADER_DRIVER_OVERRIDE=zink
+exec "$@"

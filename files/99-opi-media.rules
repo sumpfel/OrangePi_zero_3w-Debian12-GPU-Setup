@@ -1,0 +1,2 @@
+# Added by opi-hw-setup: let the video group use the second video engine.
+KERNEL=="cedar_dev_ve2", GROUP="video", MODE="0660"

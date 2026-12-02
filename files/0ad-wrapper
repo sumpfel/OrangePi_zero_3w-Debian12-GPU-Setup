@@ -1,0 +1,5 @@
+#!/bin/sh
+# opi-hw-setup: run 0 A.D. on the PowerVR GPU (Mesa zink, OpenGL 2.1).
+# Delete this file to run 0 A.D. on the CPU renderer again.
+export MESA_LOADER_DRIVER_OVERRIDE=zink
+exec /usr/games/0ad "$@"

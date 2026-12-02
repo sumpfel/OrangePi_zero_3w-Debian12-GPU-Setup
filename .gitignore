@@ -1,0 +1,7 @@
+# build output of build-pvrsrvkm.sh
+/build/
+# proprietary vendor packages - downloaded by fetch.sh, not redistributed
+/files/*.deb
+/files/*.part
+/files/pvrsrvkm.ko
+/files/pvrsrvkm.source

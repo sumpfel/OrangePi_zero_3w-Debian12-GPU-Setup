@@ -1,0 +1,102 @@
+#!/bin/bash
+# opi-fan - on/off control for the Orange Pi Zero 3W 2-pin fan header.
+#
+# The stock device tree ramps the fan through PWM levels 50/102/170/255 at the
+# 55 C CPU trip. A 2-pin fan cannot start at the partial levels, so the fan
+# effectively never runs (or keeps stopping). This service:
+#   * moves the fan-only 55 C trip out of the way (to 100 C) so the kernel
+#     stops driving the fan - CPU throttling trips are left untouched;
+#   * switches the fan fully on at FAN_ON_TEMP and off at FAN_OFF_TEMP
+#     (after running at least MIN_ON_SECONDS), based on the hottest of the
+#     CPU / GPU / NPU / DDR sensors.
+# On stop the original trips are restored and the fan is left on.
+#
+# Settings: /etc/default/opi-fan
+
+FAN_ON_TEMP=60000
+FAN_OFF_TEMP=50000
+MIN_ON_SECONDS=30
+INTERVAL=2
+[ -r /etc/default/opi-fan ] && . /etc/default/opi-fan
+
+RUN=/run/opi-fan
+PARK_TEMP=100000
+
+find_pwm() {
+    local h
+    for h in /sys/class/hwmon/hwmon*; do
+        [ "$(cat "$h/name" 2>/dev/null)" = pwmfan ] && { echo "$h/pwm1"; return 0; }
+    done
+    return 1
+}
+
+sensor_zones() {
+    local z
+    for z in /sys/class/thermal/thermal_zone*; do
+        case "$(cat "$z/type" 2>/dev/null)" in
+            cpub_thermal_zone|cpul_thermal_zone|gpu_thermal_zone|npu_thermal_zone|ddr_thermal_zone) echo "$z" ;;
+        esac
+    done
+}
+
+# Park every trip that only the pwm-fan cooling device is bound to.
+takeover() {
+    mkdir -p "$RUN"
+    local z l o t other key
+    for z in /sys/class/thermal/thermal_zone*; do
+        for l in "$z"/cdev[0-9]*; do
+            [ -L "$l" ] || continue
+            [ "$(cat "$l/type" 2>/dev/null)" = pwm-fan ] || continue
+            t=$(cat "${l}_trip_point")
+            other=0
+            for o in "$z"/cdev[0-9]*; do
+                [ -L "$o" ] && [ "$o" != "$l" ] || continue
+                [ "$(cat "${o}_trip_point")" = "$t" ] && other=1
+            done
+            [ "$other" = 1 ] && continue
+            key="$RUN/$(basename "$z")_$t"
+            [ -e "$key" ] || cat "$z/trip_point_${t}_temp" > "$key"
+            echo "$PARK_TEMP" > "$z/trip_point_${t}_temp"
+        done
+    done
+}
+
+release() {
+    local k b z t pwm
+    for k in "$RUN"/thermal_zone*_*; do
+        [ -e "$k" ] || continue
+        b=$(basename "$k"); z=${b%_*}; t=${b##*_}
+        cat "$k" > "/sys/class/thermal/$z/trip_point_${t}_temp" && rm -f "$k"
+    done
+    pwm=$(find_pwm) && echo 255 > "$pwm"
+}
+
+run() {
+    local pwm
+    pwm=$(find_pwm) || { echo "opi-fan: no pwm-fan device found, nothing to do"; exit 0; }
+    takeover
+    trap 'release; exit 0' TERM INT
+
+    local want=0 on_since=0 max t z cur
+    while :; do
+        max=0
+        for z in $(sensor_zones); do
+            t=$(cat "$z/temp" 2>/dev/null) || continue
+            [ "$t" -gt "$max" ] && max=$t
+        done
+        if [ "$want" = 0 ] && [ "$max" -ge "$FAN_ON_TEMP" ]; then
+            want=255; on_since=$SECONDS
+        elif [ "$want" = 255 ] && [ "$max" -le "$FAN_OFF_TEMP" ] && [ $((SECONDS - on_since)) -ge "$MIN_ON_SECONDS" ]; then
+            want=0
+        fi
+        cur=$(cat "$pwm" 2>/dev/null)
+        [ "$cur" = "$want" ] || echo "$want" > "$pwm"
+        sleep "$INTERVAL" & wait $!
+    done
+}
+
+case "${1:-run}" in
+    run) run ;;
+    release) release ;;
+    *) echo "usage: opi-fan [run|release]"; exit 2 ;;
+esac

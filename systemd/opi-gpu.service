@@ -1,0 +1,14 @@
+[Unit]
+Description=Load PowerVR GPU driver (with crash guard)
+After=local-fs.target systemd-modules-load.service systemd-udevd.service systemd-udev-trigger.service
+Before=display-manager.service lightdm.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/opi-gpu boot
+ExecStop=/usr/local/bin/opi-gpu shutdown
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

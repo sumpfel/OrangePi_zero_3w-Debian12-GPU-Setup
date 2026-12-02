@@ -1,0 +1,13 @@
+[Unit]
+Description=On/off fan control for the Orange Pi Zero 3W 2-pin fan header
+After=sysinit.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/opi-fan run
+ExecStopPost=/usr/local/sbin/opi-fan release
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

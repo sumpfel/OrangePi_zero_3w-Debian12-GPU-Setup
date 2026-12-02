@@ -1,0 +1,9 @@
+# Settings for opi-fan (Orange Pi Zero 3W fan control), temperatures in
+# millidegrees C, measured on the hottest CPU/GPU/NPU/DDR sensor.
+# The default keeps the fan running all the time (the chip never idles below
+# 30 C). For on/off cooling instead use e.g. FAN_ON_TEMP=60000 FAN_OFF_TEMP=50000.
+# Apply changes with: sudo systemctl restart opi-fan
+FAN_ON_TEMP=30000
+FAN_OFF_TEMP=25000
+MIN_ON_SECONDS=30
+INTERVAL=2
