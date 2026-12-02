@@ -68,10 +68,13 @@ dpkg-deb -x "$F/xserver-xorg-img-bxm_1.21.1-2_arm64.deb" "$STAGE"
 # The vendor EGL/GLES are built on Mesa 24.0 and need their own libglapi.
 # Debian's Mesa 22.3 (desktop OpenGL / GLX) crashes with it, so the vendor
 # copy goes to a private directory that only the vendor libraries look in.
+# libgbm dlopen()s libglapi.so.0 itself; without the rpath it gets Debian's
+# copy and Xorg's glamor crashes at startup.
 mkdir -p "$STAGE$PVRLIB"
 mv "$STAGE"/usr/local/lib/libglapi.so* "$STAGE$PVRLIB/"
 for f in "$STAGE"/usr/local/lib/libEGL.so.1.0.0 "$STAGE"/usr/local/lib/libGLESv2.so.2.0.0 \
-         "$STAGE"/usr/local/lib/libGLESv1_CM.so.1.1.0 "$STAGE"/usr/local/lib/dri/*_dri.so; do
+         "$STAGE"/usr/local/lib/libGLESv1_CM.so.1.1.0 "$STAGE"/usr/local/lib/libgbm.so.1.0.0 \
+         "$STAGE"/usr/local/lib/dri/*_dri.so; do
     patchelf --set-rpath "$PVRLIB:/usr/local/lib" "$f"
 done
 

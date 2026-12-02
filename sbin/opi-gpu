@@ -99,31 +99,54 @@ do_clear_pending() {
     sync
 }
 
-# Runs after the display manager starts. If Xorg cannot come up with the GPU
-# configuration, switch to the safe configuration and restart the desktop.
+# Runs after the display manager starts. If Xorg crashes or does not come up
+# with the GPU configuration, switch to the safe configuration and restart the
+# desktop (or reboot, if the crashed Xorg is stuck in the kernel).
+XLOG=/var/log/Xorg.0.log
+
+xlog_this_boot() { [ ! -e "$PENDING" ] || [ "$XLOG" -nt "$PENDING" ]; }
+
+xorg_failed() {
+    echo "Xorg $1 with the GPU configuration - detected $(date '+%F %T'), log: $STATE/Xorg-failed.log" > "$DISABLED"
+    cp "$XLOG" "$STATE/Xorg-failed.log" 2>/dev/null
+    sync
+    log "$(head -1 "$DISABLED"). Switching to software rendering."
+    mode_safe
+    local p
+    for p in $(pgrep -x Xorg); do
+        if grep -q '^State:.*D' "/proc/$p/status" 2>/dev/null; then
+            # It holds the console lock, so systemd itself hangs: hard reboot.
+            log "the crashed Xorg is stuck in the kernel - rebooting"
+            sync
+            sleep 2
+            echo b > /proc/sysrq-trigger
+            return 0
+        fi
+    done
+    systemctl restart display-manager.service
+}
+
 do_xcheck() {
     [ -e "$DISABLED" ] && return 0
     cmp -s "$XCONF_GPU" "$XCONF" || return 0
     systemctl is-active -q display-manager.service || return 0
     local i
     for i in $(seq 1 45); do
-        if pgrep -x Xorg >/dev/null && [ -S /tmp/.X11-unix/X0 ]; then
-            sleep 5
-            if grep -q 'glamor X acceleration enabled' /var/log/Xorg.0.log 2>/dev/null; then
-                log "desktop is running with GPU acceleration (glamor)"
-            else
-                log "WARNING: Xorg is running but glamor GPU acceleration is not active; see /var/log/Xorg.0.log"
-            fi
+        if xlog_this_boot && grep -q 'Fatal server error' "$XLOG" 2>/dev/null; then
+            xorg_failed "crashed"
+            return 0
+        fi
+        if pgrep -x Xorg >/dev/null && [ -S /tmp/.X11-unix/X0 ] && grep -q 'glamor X acceleration enabled' "$XLOG" 2>/dev/null; then
+            log "desktop is running with GPU acceleration (glamor)"
             return 0
         fi
         sleep 2
     done
-    echo "Xorg did not start with the GPU configuration - detected $(date '+%F %T'), log: $STATE/Xorg-failed.log" > "$DISABLED"
-    cp /var/log/Xorg.0.log "$STATE/Xorg-failed.log" 2>/dev/null
-    sync
-    log "$(head -1 "$DISABLED"). Switching to software rendering and restarting the desktop."
-    mode_safe
-    systemctl restart display-manager.service
+    if pgrep -x Xorg >/dev/null && [ -S /tmp/.X11-unix/X0 ]; then
+        log "WARNING: Xorg is running but glamor GPU acceleration is not active; see $XLOG"
+        return 0
+    fi
+    xorg_failed "did not start"
 }
 
 do_status() {
