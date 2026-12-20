@@ -110,10 +110,12 @@ The Zero 3W fan header is a 2-pin header switched by a MOSFET. The stock device
 tree ramps it through partial PWM levels (50/102/170 of 255) that such fans
 can't start at. On top of that, Orange Pi's boot script
 (`orangepi-hardware-optimization`) holds the fan pin PD5 high as a plain GPIO,
-which blocks the PWM. `opi-fan.service` releases that pin and moves the
-kernel's fan-only 55 °C trip out of the way. CPU throttling at 90 °C and the
-110 °C shutdown are untouched. The service then switches the fan fully on or off
-based on the hottest CPU/GPU/NPU/DDR sensor.
+which blocks the PWM. `opi-fan.service` releases that pin and switches the fan
+fully on or off based on the hottest CPU/GPU/NPU/DDR sensor. The kernel's
+governor steps the fan down whenever the chip is below the fan-only 55 °C trip,
+so the service moves that trip with the fan: below the temperature while the fan
+is on, at 100 °C while it is off. CPU throttling at 90 °C and the 110 °C
+shutdown are untouched.
 
 The default keeps the fan on all the time (on at 30 °C, which the chip never
 drops below). For on/off cooling, edit `files/opi-fan.default` (e.g.

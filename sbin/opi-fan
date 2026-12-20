@@ -3,13 +3,16 @@
 #
 # The stock device tree ramps the fan through PWM levels 50/102/170/255 at the
 # 55 C CPU trip. A 2-pin fan cannot start at the partial levels, so the fan
-# effectively never runs (or keeps stopping). This service:
-#   * moves the fan-only 55 C trip out of the way (to 100 C) so the kernel
-#     stops driving the fan - CPU throttling trips are left untouched;
-#   * switches the fan fully on at FAN_ON_TEMP and off at FAN_OFF_TEMP
-#     (after running at least MIN_ON_SECONDS), based on the hottest of the
-#     CPU / GPU / NPU / DDR sensors.
-# On stop the original trips are restored and the fan is left on.
+# effectively never runs (or keeps stopping). This service switches the fan
+# fully on at FAN_ON_TEMP and off at FAN_OFF_TEMP (after running at least
+# MIN_ON_SECONDS), based on the hottest of the CPU / GPU / NPU / DDR sensors.
+#
+# The kernel's step_wise governor stays bound to the fan: below its trip it
+# steps the fan down one level per poll, above it it only steps up. So the
+# fan-only trip moves with the fan: below the temperature (TRIP_ON) while the
+# fan is on, parked at 100 C while it is off. CPU throttling trips are left
+# untouched. On stop the original trips are restored (the kernel drives the
+# fan again).
 #
 # Settings: /etc/default/opi-fan
 
@@ -21,6 +24,7 @@ INTERVAL=2
 
 RUN=/run/opi-fan
 PARK_TEMP=100000
+TRIP_ON=-40000
 FAN_GPIO=101   # PD5, the fan pin
 
 # Orange Pi's boot script (orangepi-hardware-optimization) exports the fan pin
@@ -52,7 +56,7 @@ sensor_zones() {
     done
 }
 
-# Park every trip that only the pwm-fan cooling device is bound to.
+# Remember every trip that only the pwm-fan cooling device is bound to.
 takeover() {
     mkdir -p "$RUN"
     local z l o t other key
@@ -69,19 +73,27 @@ takeover() {
             [ "$other" = 1 ] && continue
             key="$RUN/$(basename "$z")_$t"
             [ -e "$key" ] || cat "$z/trip_point_${t}_temp" > "$key"
-            echo "$PARK_TEMP" > "$z/trip_point_${t}_temp"
         done
     done
 }
 
+# set_trips TEMP: move the remembered fan-only trips to TEMP.
+set_trips() {
+    local k b
+    for k in "$RUN"/thermal_zone*_*; do
+        [ -e "$k" ] || continue
+        b=$(basename "$k")
+        echo "$1" > "/sys/class/thermal/${b%_*}/trip_point_${b##*_}_temp" || return 1
+    done
+}
+
 release() {
-    local k b z t pwm
+    local k b z t
     for k in "$RUN"/thermal_zone*_*; do
         [ -e "$k" ] || continue
         b=$(basename "$k"); z=${b%_*}; t=${b##*_}
         cat "$k" > "/sys/class/thermal/$z/trip_point_${t}_temp" && rm -f "$k"
     done
-    pwm=$(find_pwm) && echo 255 > "$pwm"
 }
 
 run() {
@@ -91,7 +103,7 @@ run() {
     takeover
     trap 'release; exit 0' TERM INT
 
-    local want=0 on_since=0 retry_at=0 warned=0 max t z cur
+    local want=0 on_since=0 retry_at=0 warned=0 max t z cur trip trip_set=
     while :; do
         max=0
         for z in $(sensor_zones); do
@@ -103,6 +115,9 @@ run() {
         elif [ "$want" = 255 ] && [ "$max" -le "$FAN_OFF_TEMP" ] && [ $((SECONDS - on_since)) -ge "$MIN_ON_SECONDS" ]; then
             want=0
         fi
+        # trip first: while it is above the temperature the kernel steps the fan down
+        if [ "$want" = 255 ]; then trip=$TRIP_ON; else trip=$PARK_TEMP; fi
+        [ "$trip" = "$trip_set" ] || { set_trips "$trip" && trip_set=$trip; }
         cur=$(cat "$pwm" 2>/dev/null)
         if [ "$cur" != "$want" ] && [ "$SECONDS" -ge "$retry_at" ]; then
             if set_pwm "$pwm" "$want"; then
